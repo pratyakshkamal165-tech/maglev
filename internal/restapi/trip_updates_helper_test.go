@@ -215,6 +215,34 @@ func TestGetScheduleDeviation_FallbackPicksFreshestSTU(t *testing.T) {
 		"fallback must return the freshest (first) STU's delay, not the terminal's 0s")
 }
 
+// TestGetScheduleDeviation_FallbackIgnoresSkippedSTU: a delay on a SKIPPED
+// stop is not the bus's deviation; Java computes none for it
+// (GtfsRealtimeTripLibrary.java:994).
+func TestGetScheduleDeviation_FallbackIgnoresSkippedSTU(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+	skippedStop, servedStop := "stop-skipped", "stop-served"
+	skippedDelay := 300 * time.Second
+	servedDelay := 600 * time.Second
+	updates := []gtfs.StopTimeUpdate{
+		{
+			StopID:               &skippedStop,
+			ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+			Arrival:              &gtfs.StopTimeEvent{Delay: &skippedDelay},
+		},
+		{StopID: &servedStop, Arrival: &gtfs.StopTimeEvent{Delay: &servedDelay}},
+	}
+	api.GtfsManager.MockAddTripUpdate("trip-skipped-fallback", nil, updates)
+
+	deviation, hasData := api.GetScheduleDeviationForBlock(
+		context.Background(), []string{"trip-skipped-fallback"}, devDate, devNow,
+	)
+	assert.True(t, hasData)
+	assert.Equal(t, 600, deviation, "the SKIPPED stop's delay must not be taken as the block's deviation")
+}
+
 // TestGetScheduleDeviation_FallbackForwardWalkAcrossBlockTrips confirms the
 // walk crosses block-trip boundaries in forward order — the first STU with
 // a delay wins, even if it's in the last of several block trips (unusual,
@@ -381,6 +409,50 @@ func TestGetScheduleDeviationForBlock_ClosestInTimeAgainstRealSchedule(t *testin
 	assert.True(t, hasData)
 	assert.Equal(t, 17, dev,
 		"closest-in-time STU must win; the absurd 9999s decoy at a far stop must not")
+}
+
+// TestGetScheduleDeviationForBlock_ClosestInTimeIgnoresSkippedSTU: a SKIPPED
+// stop nearest to currentTime must not win the closest-in-time pick.
+func TestGetScheduleDeviationForBlock_ClosestInTimeIgnoresSkippedSTU(t *testing.T) {
+	api := createTestApi(t)
+	defer api.Shutdown()
+	t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+	ctx := context.Background()
+
+	trip := mustGetTrip(t, api)
+	stopTimes, err := api.GtfsManager.GtfsDB.Queries.GetStopTimesForTrip(ctx, trip.ID)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(stopTimes), 3, "need a real trip with >= 3 stop_times for this path")
+
+	skippedStop := stopTimes[len(stopTimes)/2].StopID
+	servedStop := stopTimes[0].StopID
+	skippedDelay := 0 * time.Second
+	servedDelay := 120 * time.Second
+
+	api.GtfsManager.MockAddTripUpdate(trip.ID, nil, []gtfs.StopTimeUpdate{
+		{StopID: &servedStop, Arrival: &gtfs.StopTimeEvent{Delay: &servedDelay}},
+		{
+			StopID:               &skippedStop,
+			ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+			Arrival:              &gtfs.StopTimeEvent{Delay: &skippedDelay},
+		},
+	})
+
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	require.NoError(t, err)
+	serviceDate := time.Date(2024, 11, 4, 0, 0, 0, 0, loc)
+	var skippedScheduledSec int64
+	for _, st := range stopTimes {
+		if st.StopID == skippedStop {
+			skippedScheduledSec = st.ArrivalTime / int64(time.Second)
+		}
+	}
+	// Align currentTime to the SKIPPED stop so it would be the closest candidate.
+	currentTime := serviceDate.Add(time.Duration(skippedScheduledSec) * time.Second)
+
+	dev, hasData := api.GetScheduleDeviationForBlock(ctx, []string{trip.ID}, serviceDate, currentTime)
+	assert.True(t, hasData)
+	assert.Equal(t, 120, dev, "the SKIPPED stop must not set the block's deviation")
 }
 
 func TestGetStopDelaysFromTripUpdates_MultipleStops(t *testing.T) {

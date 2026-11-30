@@ -544,7 +544,7 @@ func stuPredictedFromEvent(event *gtfs.StopTimeEvent, sched int64, serviceDate t
 }
 
 // pickClosestSTUDeviation implements Java's updateBestScheduleDeviation:
-// across every STU in every block trip's TripUpdate, pick the one whose
+// across every non-skipped STU in every block trip's TripUpdate, pick the one whose
 // predicted stop-time is closest to currentTime, or the first still in the
 // future once the incumbent is past: see shouldReplace.
 func (api *RestAPI) pickClosestSTUDeviation(ctx context.Context, tripUpdates []tripUpdateForTrip, serviceDate, currentTime time.Time) (int, bool) {
@@ -553,6 +553,9 @@ func (api *RestAPI) pickClosestSTUDeviation(ctx context.Context, tripUpdates []t
 
 	for _, t := range tripUpdates {
 		for _, stu := range t.tu.StopTimeUpdates {
+			if stu.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
+				continue
+			}
 			schedArr, schedDep := scheduleEntryForSTU(scheduled[t.tripID], stu, serviceDate, currentTime)
 			picker.consider(schedArr, stuPredictedFromEvent(stu.Arrival, schedArr, serviceDate))
 			picker.consider(schedDep, stuPredictedFromEvent(stu.Departure, schedDep, serviceDate))
@@ -626,6 +629,9 @@ func absInt64(v int64) int64 {
 func pickFirstAvailableSTUDelay(tripUpdates []tripUpdateForTrip) (int, bool) {
 	for _, t := range tripUpdates {
 		for _, stu := range t.tu.StopTimeUpdates {
+			if stu.ScheduleRelationship == gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
+				continue
+			}
 			if stu.Arrival != nil && stu.Arrival.Delay != nil {
 				return int(stu.Arrival.Delay.Seconds()), true
 			}

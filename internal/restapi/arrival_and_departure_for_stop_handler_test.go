@@ -1031,6 +1031,81 @@ func TestGetPredictedTimes_DelayPropagationLogic(t *testing.T) {
 	assert.True(t, predicted, "Should be predicted when delay propagation is available")
 }
 
+// Per the GTFS-RT spec, delay from an earlier stop propagates over a SKIPPED
+// stop, so a SKIPPED update must not replace the last served stop's delay.
+func TestGetPredictedTimes_DelayPropagatesOverSkippedStop(t *testing.T) {
+	uint32Ptr := func(v uint32) *uint32 { return &v }
+	early := -4 * time.Minute
+	skippedDelay := 10 * time.Minute
+	tripDelay := 3 * time.Minute
+
+	served := gtfs.StopTimeUpdate{
+		StopSequence: uint32Ptr(1),
+		Arrival:      &gtfs.StopTimeEvent{Delay: &early},
+		Departure:    &gtfs.StopTimeEvent{Delay: &early},
+	}
+
+	cases := []struct {
+		name           string
+		updates        []gtfs.StopTimeUpdate
+		tripLevelDelay *time.Duration
+		want           time.Duration
+	}{
+		{
+			name: "skipped stop without times keeps the served stop's delay",
+			updates: []gtfs.StopTimeUpdate{
+				served,
+				{StopSequence: uint32Ptr(2), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED},
+			},
+			want: early,
+		},
+		{
+			name: "skipped stop's own delay is not propagated",
+			updates: []gtfs.StopTimeUpdate{
+				served,
+				{
+					StopSequence:         uint32Ptr(2),
+					ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED,
+					Departure:            &gtfs.StopTimeEvent{Delay: &skippedDelay},
+				},
+			},
+			want: early,
+		},
+		{
+			name: "only a skipped stop before the target falls back to the trip delay",
+			updates: []gtfs.StopTimeUpdate{
+				{StopSequence: uint32Ptr(2), ScheduleRelationship: gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED},
+			},
+			tripLevelDelay: &tripDelay,
+			want:           tripDelay,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := createTestApi(t)
+			defer api.Shutdown()
+			t.Cleanup(api.GtfsManager.MockResetRealTimeData)
+
+			api.GtfsManager.SetRealTimeTripsForTest([]gtfs.Trip{{
+				ID:              gtfs.TripID{ID: "skipped_stop_trip"},
+				Delay:           tc.tripLevelDelay,
+				StopTimeUpdates: tc.updates,
+			}})
+
+			scheduledTime := time.Now()
+			predArrival, predDeparture, predicted := api.getPredictedTimes(
+				context.Background(),
+				"skipped_stop_trip", predictionServiceDate, "target_stop", 3, scheduledTime, scheduledTime,
+			)
+
+			assert.True(t, predicted)
+			assert.Equal(t, scheduledTime.Add(tc.want), predArrival)
+			assert.Equal(t, scheduledTime.Add(tc.want), predDeparture)
+		})
+	}
+}
+
 func TestGetPredictedTimes_TripLevelDelayFallback(t *testing.T) {
 	api := createTestApi(t)
 	defer api.Shutdown()
