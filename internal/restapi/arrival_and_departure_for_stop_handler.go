@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/go-gtfs"
+	gtfsrt "github.com/OneBusAway/go-gtfs/proto"
 	"maglev.onebusaway.org/gtfsdb"
 	"maglev.onebusaway.org/internal/logging"
 	"maglev.onebusaway.org/internal/models"
@@ -688,7 +689,10 @@ func (api *RestAPI) getPredictedTimes(
 			}
 		}
 
-		if seq != -1 && seq < targetStopSequence && seq > closestPriorSequence {
+		// A SKIPPED stop isn't served; per the GTFS-RT spec, delay from an
+		// earlier stop propagates over it.
+		if seq != -1 && seq < targetStopSequence && seq > closestPriorSequence &&
+			stu.ScheduleRelationship != gtfsrt.TripUpdate_StopTimeUpdate_SKIPPED {
 			closestPriorSequence = seq
 			propagatedDelay = 0
 			if stu.Departure != nil && stu.Departure.Delay != nil {
